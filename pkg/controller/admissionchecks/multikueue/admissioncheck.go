@@ -18,6 +18,7 @@ package multikueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -69,15 +70,24 @@ func (a *ACReconciler) Reconcile(ctx context.Context, req reconcile.Request) (re
 		ObservedGeneration: ac.Generation,
 	}
 
-	if cfg, err := a.helper.ConfigFromRef(ctx, ac.Spec.Parameters); err != nil {
+	cfg, err := a.helper.ConfigFromRef(ctx, ac.Spec.Parameters)
+	var clusterNames []string
+	if err == nil {
+		clusterNames, err = admissioncheck.MultiKueueConfigClusters(ctx, a.client, cfg)
+	}
+	if err != nil {
 		newCondition.Status = metav1.ConditionFalse
 		newCondition.Reason = "BadConfig"
 		newCondition.Message = fmt.Sprintf("Cannot load the AdmissionChecks parameters: %s", err.Error())
+	} else if len(clusterNames) == 0 {
+		newCondition.Status = metav1.ConditionFalse
+		newCondition.Reason = "NoUsableClusters"
+		newCondition.Message = "The MultiKueueConfig selects no MultiKueueCluster"
 	} else {
 		var missingClusters []string
 		var inactiveClusters []string
 		// check the status of the clusters
-		for _, clusterName := range cfg.Spec.Clusters {
+		for _, clusterName := range clusterNames {
 			cluster := &kueue.MultiKueueCluster{}
 			err := a.client.Get(ctx, types.NamespacedName{Name: clusterName}, cluster)
 			if client.IgnoreNotFound(err) != nil {
@@ -93,7 +103,7 @@ func (a *ACReconciler) Reconcile(ctx context.Context, req reconcile.Request) (re
 		}
 		unusableClustersCount := len(missingClusters) + len(inactiveClusters)
 		if unusableClustersCount > 0 {
-			if unusableClustersCount < len(cfg.Spec.Clusters) {
+			if unusableClustersCount < len(clusterNames) {
 				// keep it partially active
 				newCondition.Reason = "SomeActiveClusters"
 			} else {
@@ -178,7 +188,11 @@ func (m *mkConfigHandler) Create(ctx context.Context, event event.CreateEvent, q
 func (m *mkConfigHandler) Update(ctx context.Context, event event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	oldMKC, isOldMKC := event.ObjectOld.(*kueue.MultiKueueConfig)
 	newMKC, isNewMKC := event.ObjectNew.(*kueue.MultiKueueConfig)
-	if !isOldMKC || !isNewMKC || equality.Semantic.DeepEqual(oldMKC.Spec.Clusters, newMKC.Spec.Clusters) {
+	if !isOldMKC || !isNewMKC {
+		return
+	}
+	if equality.Semantic.DeepEqual(oldMKC.Spec.Clusters, newMKC.Spec.Clusters) &&
+		equality.Semantic.DeepEqual(oldMKC.Spec.ClusterSelector, newMKC.Spec.ClusterSelector) {
 		return
 	}
 
@@ -256,6 +270,14 @@ func (m *mkClusterHandler) Update(ctx context.Context, event event.UpdateEvent, 
 		if err := m.queue(ctx, newMKC, q); err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "Failure on update event", "multiKueueCluster", klog.KObj(newMKC))
 		}
+		return
+	}
+	// A label change can make the cluster enter or leave the set selected by a
+	// MultiKueueConfig.spec.clusterSelector, so queue the configs selecting either version.
+	if !equality.Semantic.DeepEqual(oldMKC.Labels, newMKC.Labels) {
+		if err := errors.Join(m.queue(ctx, oldMKC, q), m.queue(ctx, newMKC, q)); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "Failure on update event", "multiKueueCluster", klog.KObj(newMKC))
+		}
 	}
 }
 
@@ -282,13 +304,12 @@ func (m *mkClusterHandler) Generic(ctx context.Context, event event.GenericEvent
 }
 
 func (m *mkClusterHandler) queue(ctx context.Context, cluster *kueue.MultiKueueCluster, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
-	users := &kueue.MultiKueueConfigList{}
-	if err := m.client.List(ctx, users, client.MatchingFields{mkindexer.UsingMultiKueueClusters: cluster.Name}); err != nil {
+	users, err := mkindexer.ConfigsSelectingCluster(ctx, m.client, cluster)
+	if err != nil {
 		return err
 	}
-
-	for _, user := range users.Items {
-		if err := queueReconcileForConfigUsers(ctx, user.Name, m.client, q); err != nil {
+	for _, user := range users {
+		if err := queueReconcileForConfigUsers(ctx, user, m.client, q); err != nil {
 			return err
 		}
 	}

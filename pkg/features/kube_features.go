@@ -496,6 +496,12 @@ const (
 	// nominated in alphabetical order.
 	MultiKueueIncrementalDispatcherRespectConfigOrder featuregate.Feature = "MultiKueueIncrementalDispatcherRespectConfigOrder"
 
+	// owner: @aburan28
+	//
+	// issue: https://github.com/kubernetes-sigs/kueue/issues/8156
+	// Enables selecting MultiKueueClusters by labels with MultiKueueConfig.spec.clusterSelector.
+	MultiKueueClusterSelector featuregate.Feature = "MultiKueueClusterSelector"
+
 	// owner: @pbundyra
 	// kep: https://github.com/kubernetes-sigs/kueue/tree/main/keps/8691-concurrent-admission
 	//
@@ -1330,6 +1336,9 @@ var defaultVersionedFeatureGates = map[featuregate.Feature]featuregate.Versioned
 	},
 	MultiKueueIncrementalDispatcherRespectConfigOrder: {
 		{Version: version.MustParse("0.19"), Default: true, PreRelease: featuregate.Beta},
+	},
+	MultiKueueClusterSelector: {
+		{Version: version.MustParse("0.22"), Default: false, PreRelease: featuregate.Alpha},
 	},
 	ConcurrentAdmission: {
 		{Version: version.MustParse("0.18"), Default: false, PreRelease: featuregate.Alpha},

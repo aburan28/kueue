@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -51,6 +52,7 @@ import (
 	"sigs.k8s.io/kueue/pkg/constants"
 	mkindexer "sigs.k8s.io/kueue/pkg/controller/admissionchecks/multikueue/indexer"
 	"sigs.k8s.io/kueue/pkg/controller/core/indexer"
+	"sigs.k8s.io/kueue/pkg/features"
 	"sigs.k8s.io/kueue/pkg/util/admissioncheck"
 	"sigs.k8s.io/kueue/pkg/util/api"
 	clientutil "sigs.k8s.io/kueue/pkg/util/client"
@@ -290,7 +292,11 @@ func (r *Reconciler) aggregateWorkerQuotas(ctx context.Context, cq *kueue.Cluste
 	total := make(map[corev1.ResourceName]resource.Quantity)
 	disconnected := sets.New[string]()
 	connectedWorkers := 0
-	for _, workerName := range cfg.Spec.Clusters {
+	workerNames, err := admissioncheck.MultiKueueConfigClusters(ctx, r.client, cfg)
+	if err != nil {
+		return aggregatedWorkerQuotas{}, err
+	}
+	for _, workerName := range workerNames {
 		workerClient, connected, err := r.connectedWorkerClient(ctx, workerName)
 		if err != nil {
 			return aggregatedWorkerQuotas{}, err
@@ -515,13 +521,21 @@ func (r *Reconciler) queueEventsForMKConfig(ctx context.Context, configName stri
 
 func (r *Reconciler) queueEventsForMKCluster(ctx context.Context, clusterName string, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	configList := &kueue.MultiKueueConfigList{}
-	if err := r.client.List(ctx, configList, client.MatchingFields{mkindexer.UsingMultiKueueClusters: clusterName}); err != nil {
+	var opts []client.ListOption
+	if !features.Enabled(features.MultiKueueClusterSelector) {
+		opts = append(opts, client.MatchingFields{mkindexer.UsingMultiKueueClusters: clusterName})
+	}
+	if err := r.client.List(ctx, configList, opts...); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "Failed to list MultiKueueConfigs using MultiKueueCluster", "multiKueueCluster", klog.KRef("", clusterName))
 		return
 	}
 
 	for _, cfg := range configList.Items {
-		r.queueEventsForMKConfig(ctx, cfg.Name, q)
+		// The handler only has the cluster's name, and the cluster may be deleted, so every
+		// config with a clusterSelector is queued rather than matching the labels here.
+		if slices.Contains(cfg.Spec.Clusters, clusterName) || len(cfg.Spec.ClusterSelector) > 0 {
+			r.queueEventsForMKConfig(ctx, cfg.Name, q)
+		}
 	}
 }
 
@@ -640,6 +654,9 @@ func multiKueueClusterUpdated(oldObj, newObj client.Object) bool {
 		return false
 	}
 	if oldMKC.DeletionTimestamp.IsZero() != newMKC.DeletionTimestamp.IsZero() {
+		return true
+	}
+	if features.Enabled(features.MultiKueueClusterSelector) && !equality.Semantic.DeepEqual(oldMKC.Labels, newMKC.Labels) {
 		return true
 	}
 

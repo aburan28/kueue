@@ -163,6 +163,60 @@ For the external controller to patch the `.status.nominatedClusterNames` field t
 Without this, Kueue is not able to admit the MultiKueue workloads.
 {{% /alert %}}
 
+## Selecting worker clusters by labels
+
+{{< feature-state state="alpha" for_version="v0.22" >}}
+
+{{% alert title="Note" color="primary" %}}
+Selecting worker clusters by labels requires the `MultiKueueClusterSelector` feature gate,
+which is Alpha and disabled by default. When the gate is disabled, `spec.clusterSelector`
+is ignored. Refer to the
+[Installation guide](/docs/installation/#change-the-feature-gates-configuration)
+for instructions on configuring feature gates.
+{{% /alert %}}
+
+Instead of naming every worker cluster in `MultiKueueConfig.spec.clusters`, you can select
+them by the labels of their `MultiKueueCluster` objects with `spec.clusterSelector`.
+A `MultiKueueCluster` is selected when its labels contain every key/value pair of the
+selector, like a Pod `nodeSelector`. Adding a labeled `MultiKueueCluster` makes it a
+dispatch target of every `MultiKueueConfig` whose selector matches it, so you can manage the
+worker inventory without editing each `MultiKueueConfig`.
+
+`spec.clusters` and `spec.clusterSelector` can be combined; at least one of them must be set.
+The clusters named in `spec.clusters` keep their order and are nominated first by the
+Incremental dispatcher, followed by the selected clusters in the alphabetical order of their
+names.
+
+```yaml
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueCluster
+metadata:
+  name: worker-gpu-eu
+  labels:
+    accelerator: gpu
+    region: eu
+spec:
+  clusterSource:
+    kubeConfig:
+      locationType: Secret
+      location: worker-gpu-eu-kubeconfig
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueConfig
+metadata:
+  name: gpu-clusters
+spec:
+  clusterSelector:
+    accelerator: gpu
+```
+
+When no `MultiKueueCluster` matches the selector and `spec.clusters` is empty, or the feature
+gate is disabled, the `AdmissionCheck` using the `MultiKueueConfig` reports `Active=False` with
+reason `NoUsableClusters`.
+
+A Workload already running on a cluster that stops matching the selector, or whose labels
+are removed, keeps running there; only new dispatches are affected.
+
 ## Supported Job Types
 
 MultiKueue supports a wide variety of workloads. You can learn how to:

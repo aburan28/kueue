@@ -76,6 +76,27 @@ func multiKueueClustersIndexerFunc(obj client.Object) []string {
 	return config.Spec.Clusters
 }
 
+// ConfigsSelectingCluster returns the names of the MultiKueueConfigs that dispatch to the cluster,
+// by name through the UsingMultiKueueClusters index, or by spec.clusterSelector when the
+// MultiKueueClusterSelector feature gate is enabled. Only the manager's cache is read.
+func ConfigsSelectingCluster(ctx context.Context, c client.Client, cluster *kueue.MultiKueueCluster) ([]string, error) {
+	configs := &kueue.MultiKueueConfigList{}
+	var opts []client.ListOption
+	if !features.Enabled(features.MultiKueueClusterSelector) {
+		opts = append(opts, client.MatchingFields{UsingMultiKueueClusters: cluster.Name})
+	}
+	if err := c.List(ctx, configs, opts...); err != nil {
+		return nil, err
+	}
+	var names []string
+	for i := range configs.Items {
+		if admissioncheck.MultiKueueConfigSelectsCluster(&configs.Items[i], cluster) {
+			names = append(names, configs.Items[i].Name)
+		}
+	}
+	return names, nil
+}
+
 func admissionCheckControllerNameIndexerFunc(obj client.Object) []string {
 	ac, ok := obj.(*kueue.AdmissionCheck)
 	if !ok {

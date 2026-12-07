@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -30,6 +32,7 @@ import (
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	controllerconsts "sigs.k8s.io/kueue/pkg/controller/constants"
+	"sigs.k8s.io/kueue/pkg/features"
 	utilqueue "sigs.k8s.io/kueue/pkg/util/queue"
 	"sigs.k8s.io/kueue/pkg/util/resourcegroups"
 )
@@ -231,9 +234,46 @@ func GetRemoteClusters(ctx context.Context, helper *MultiKueueStoreHelper, acNam
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Spec.Clusters) == 0 {
+	clusters, err := MultiKueueConfigClusters(ctx, helper.client, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if len(clusters) == 0 {
 		return nil, ErrNoActiveClusters
 	}
+	return clusters, nil
+}
 
-	return cfg.Spec.Clusters, nil
+// MultiKueueConfigClusters returns the names of the MultiKueueClusters the config
+// dispatches to: the ones named in spec.clusters, in their order, followed by the
+// ones matched by spec.clusterSelector, in the alphabetical order of their names.
+// The selector is ignored when the MultiKueueClusterSelector feature gate is disabled.
+// Only the manager's cache is read.
+func MultiKueueConfigClusters(ctx context.Context, c client.Client, cfg *kueue.MultiKueueConfig) ([]string, error) {
+	if !features.Enabled(features.MultiKueueClusterSelector) || len(cfg.Spec.ClusterSelector) == 0 {
+		return cfg.Spec.Clusters, nil
+	}
+	selected := &kueue.MultiKueueClusterList{}
+	if err := c.List(ctx, selected, client.MatchingLabels(cfg.Spec.ClusterSelector)); err != nil {
+		return nil, fmt.Errorf("listing MultiKueueClusters matching the selector of MultiKueueConfig %s: %w", cfg.Name, err)
+	}
+	listed := sets.New(cfg.Spec.Clusters...)
+	clusters := slices.Clone(cfg.Spec.Clusters)
+	for i := range selected.Items {
+		if name := selected.Items[i].Name; !listed.Has(name) {
+			clusters = append(clusters, name)
+		}
+	}
+	slices.Sort(clusters[len(cfg.Spec.Clusters):])
+	return clusters, nil
+}
+
+// MultiKueueConfigSelectsCluster reports whether the config dispatches to the cluster,
+// either by name or by label selector.
+func MultiKueueConfigSelectsCluster(cfg *kueue.MultiKueueConfig, cluster *kueue.MultiKueueCluster) bool {
+	if slices.Contains(cfg.Spec.Clusters, cluster.Name) {
+		return true
+	}
+	return features.Enabled(features.MultiKueueClusterSelector) && len(cfg.Spec.ClusterSelector) > 0 &&
+		labels.SelectorFromSet(cfg.Spec.ClusterSelector).Matches(labels.Set(cluster.Labels))
 }

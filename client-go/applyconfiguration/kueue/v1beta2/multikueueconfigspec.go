@@ -30,8 +30,21 @@ type MultiKueueConfigSpecApplyConfiguration struct {
 	// clusters is a list of MultiKueueClusters names where the workloads from the ClusterQueue should be distributed.
 	// The order of the list is significant: the Incremental dispatcher nominates clusters
 	// following this order, so the most preferred clusters should be listed first.
+	// At least one of clusters or clusterSelector must be set.
 	//
 	Clusters []string `json:"clusters,omitempty"`
+	// clusterSelector selects MultiKueueClusters by their labels, in addition to the ones
+	// named in clusters. A MultiKueueCluster is selected when its labels contain every
+	// key/value pair of the selector, like a Pod nodeSelector. An empty selector selects
+	// no clusters.
+	// The selected clusters are nominated after the ones named in clusters, in the
+	// alphabetical order of their names. Workloads already running on a cluster that
+	// stops matching the selector keep running there.
+	// At least one of clusters or clusterSelector must be set.
+	//
+	// This field is ignored unless the MultiKueueClusterSelector feature gate is enabled.
+	//
+	ClusterSelector map[string]string `json:"clusterSelector,omitempty"`
 	// quotaManagement is deprecated and ignored since v0.21.
 	// To sum the quotas of the worker ClusterQueues into the manager ClusterQueue,
 	// use a CapacityProvider with a MultiKueueCapacityProviderConfig.
@@ -54,6 +67,20 @@ func MultiKueueConfigSpec() *MultiKueueConfigSpecApplyConfiguration {
 func (b *MultiKueueConfigSpecApplyConfiguration) WithClusters(values ...string) *MultiKueueConfigSpecApplyConfiguration {
 	for i := range values {
 		b.Clusters = append(b.Clusters, values[i])
+	}
+	return b
+}
+
+// WithClusterSelector puts the entries into the ClusterSelector field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, the entries provided by each call will be put on the ClusterSelector field,
+// overwriting an existing map entries in ClusterSelector field with the same key.
+func (b *MultiKueueConfigSpecApplyConfiguration) WithClusterSelector(entries map[string]string) *MultiKueueConfigSpecApplyConfiguration {
+	if b.ClusterSelector == nil && len(entries) > 0 {
+		b.ClusterSelector = make(map[string]string, len(entries))
+	}
+	for k, v := range entries {
+		b.ClusterSelector[k] = v
 	}
 	return b
 }

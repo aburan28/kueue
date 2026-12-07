@@ -1706,6 +1706,12 @@ func (mkc *MultiKueueConfigWrapper) Clusters(clusters ...string) *MultiKueueConf
 	return mkc
 }
 
+// ClusterSelector sets the clusterSelector of the MultiKueueConfig.
+func (mkc *MultiKueueConfigWrapper) ClusterSelector(selector map[string]string) *MultiKueueConfigWrapper {
+	mkc.Spec.ClusterSelector = selector
+	return mkc
+}
+
 func (mkc *MultiKueueConfigWrapper) QuotaManagement(mode kueue.MultiKueueConfigQuotaManagementMode) *MultiKueueConfigWrapper {
 	mkc.Spec.QuotaManagement = &mode //nolint:staticcheck // SA1019: kept to test that deprecated field is ignored
 	return mkc
@@ -1759,6 +1765,15 @@ func (mkc *MultiKueueClusterWrapper) Active(state metav1.ConditionStatus, reason
 }
 
 // Generation sets the generation of the MultiKueueCluster.
+// Label sets a label on the MultiKueueCluster.
+func (mkc *MultiKueueClusterWrapper) Label(k, v string) *MultiKueueClusterWrapper {
+	if mkc.Labels == nil {
+		mkc.Labels = make(map[string]string)
+	}
+	mkc.Labels[k] = v
+	return mkc
+}
+
 func (mkc *MultiKueueClusterWrapper) Generation(num int64) *MultiKueueClusterWrapper {
 	mkc.ObjectMeta.Generation = num
 	return mkc

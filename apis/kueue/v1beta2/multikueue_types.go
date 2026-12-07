@@ -146,18 +146,36 @@ type MultiKueueClusterList struct {
 }
 
 // MultiKueueConfigSpec defines the desired state of MultiKueueConfig
+//
+// +kubebuilder:validation:AtLeastOneOf=clusters;clusterSelector
 type MultiKueueConfigSpec struct {
 	// clusters is a list of MultiKueueClusters names where the workloads from the ClusterQueue should be distributed.
 	// The order of the list is significant: the Incremental dispatcher nominates clusters
 	// following this order, so the most preferred clusters should be listed first.
+	// At least one of clusters or clusterSelector must be set.
 	//
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=20
 	// +kubebuilder:validation:items:MaxLength=256
 	// +kubebuilder:validation:XValidation:rule="size(self.filter(i, size(self.filter(j, j == i)) > 1)) == 0",message="must be unique"
-	// +required
+	// +optional
 	Clusters []string `json:"clusters,omitempty,omitzero"`
+
+	// clusterSelector selects MultiKueueClusters by their labels, in addition to the ones
+	// named in clusters. A MultiKueueCluster is selected when its labels contain every
+	// key/value pair of the selector, like a Pod nodeSelector. An empty selector selects
+	// no clusters.
+	// The selected clusters are nominated after the ones named in clusters, in the
+	// alphabetical order of their names. Workloads already running on a cluster that
+	// stops matching the selector keep running there.
+	// At least one of clusters or clusterSelector must be set.
+	//
+	// This field is ignored unless the MultiKueueClusterSelector feature gate is enabled.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	ClusterSelector map[string]string `json:"clusterSelector,omitempty"`
 
 	// quotaManagement is deprecated and ignored since v0.21.
 	// To sum the quotas of the worker ClusterQueues into the manager ClusterQueue,

@@ -522,7 +522,10 @@ func (w *wlReconciler) remoteClientsForWorkload(
 	if err != nil {
 		return nil, nil, err
 	}
-	clusterNames := cfg.Spec.Clusters
+	clusterNames, err := admissioncheck.MultiKueueConfigClusters(ctx, w.client, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
 	if admitting := workload.ClusterName(local); admitting != "" && !slices.Contains(clusterNames, admitting) {
 		// Without a MultiKueueCluster the admitting cluster cannot be reached,
 		// so leave it out and let the workload be retried right away.
@@ -1378,7 +1381,8 @@ func (c *configHandler) Update(ctx context.Context, e event.UpdateEvent, q workq
 	if !isOldConfig || !isNewConfig {
 		return
 	}
-	if equality.Semantic.DeepEqual(oldConfig.Spec.Clusters, newConfig.Spec.Clusters) {
+	if equality.Semantic.DeepEqual(oldConfig.Spec.Clusters, newConfig.Spec.Clusters) &&
+		equality.Semantic.DeepEqual(oldConfig.Spec.ClusterSelector, newConfig.Spec.ClusterSelector) {
 		return
 	}
 	if err := c.queueWorkloadsForConfig(ctx, oldConfig.Name, q); err != nil {
@@ -1398,6 +1402,49 @@ func (c *configHandler) Delete(ctx context.Context, e event.DeleteEvent, q workq
 
 func (c *configHandler) Generic(context.Context, event.GenericEvent, workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 	// no-op as we don't need to react to generic
+}
+
+// selectedClusterHandler queues the workloads of the MultiKueueConfigs that select a
+// MultiKueueCluster by labels when the cluster is created, deleted or relabeled, because
+// the set of clusters such a config dispatches to changes without a config event.
+type selectedClusterHandler struct {
+	configHandler
+}
+
+func (h *selectedClusterHandler) Create(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	if cluster, isCluster := e.Object.(*kueue.MultiKueueCluster); isCluster {
+		h.queueWorkloadsSelectingCluster(ctx, cluster, q)
+	}
+}
+
+func (h *selectedClusterHandler) Update(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	oldCluster, isOldCluster := e.ObjectOld.(*kueue.MultiKueueCluster)
+	newCluster, isNewCluster := e.ObjectNew.(*kueue.MultiKueueCluster)
+	if !isOldCluster || !isNewCluster || equality.Semantic.DeepEqual(oldCluster.Labels, newCluster.Labels) {
+		return
+	}
+	h.queueWorkloadsSelectingCluster(ctx, oldCluster, q)
+	h.queueWorkloadsSelectingCluster(ctx, newCluster, q)
+}
+
+func (h *selectedClusterHandler) Delete(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	if cluster, isCluster := e.Object.(*kueue.MultiKueueCluster); isCluster {
+		h.queueWorkloadsSelectingCluster(ctx, cluster, q)
+	}
+}
+
+func (h *selectedClusterHandler) queueWorkloadsSelectingCluster(ctx context.Context, cluster *kueue.MultiKueueCluster, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	log := ctrl.LoggerFrom(ctx).WithValues("multiKueueCluster", klog.KObj(cluster))
+	configs, err := mkindexer.ConfigsSelectingCluster(ctx, h.client, cluster)
+	if err != nil {
+		log.Error(err, "Failed to list MultiKueueConfigs selecting the cluster")
+		return
+	}
+	for _, config := range configs {
+		if err := h.queueWorkloadsForConfig(ctx, config, q); err != nil {
+			log.Error(err, "Failed to queue workloads on cluster event", "multiKueueConfig", klog.KRef("", config))
+		}
+	}
 }
 
 func (c *configHandler) queueWorkloadsForConfig(ctx context.Context, configName string, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
@@ -1553,6 +1600,9 @@ func (w *wlReconciler) setupWithManager(mgr ctrl.Manager) error {
 		WatchesRawSource(source.TypedChannel(w.clusters.wlUpdateCh, workloadEventHandler(w.eventsBatchPeriod))).
 		Watches(&kueue.MultiKueueConfig{}, &configHandler{client: w.client, eventsBatchPeriod: w.eventsBatchPeriod}).
 		Watches(&kueue.AdmissionCheck{}, admissionCheckHandler(w.client))
+	if features.Enabled(features.MultiKueueClusterSelector) {
+		builder = builder.Watches(&kueue.MultiKueueCluster{}, &selectedClusterHandler{configHandler{client: w.client, eventsBatchPeriod: w.eventsBatchPeriod}})
+	}
 
 	c, err := builder.
 		WithEventFilter(w).

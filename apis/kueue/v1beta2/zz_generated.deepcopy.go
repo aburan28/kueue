@@ -1194,6 +1194,13 @@ func (in *MultiKueueConfigSpec) DeepCopyInto(out *MultiKueueConfigSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.ClusterSelector != nil {
+		in, out := &in.ClusterSelector, &out.ClusterSelector
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.QuotaManagement != nil {
 		in, out := &in.QuotaManagement, &out.QuotaManagement
 		*out = new(MultiKueueConfigQuotaManagementMode)

@@ -2149,13 +2149,29 @@ Supported modes:</p>
 <tbody>
     
   
-<tr><td><code>clusters,omitempty,omitzero</code> <B>[Required]</B><br/>
+<tr><td><code>clusters,omitempty,omitzero</code><br/>
 <code>[]string</code>
 </td>
 <td>
    <p>clusters is a list of MultiKueueClusters names where the workloads from the ClusterQueue should be distributed.
 The order of the list is significant: the Incremental dispatcher nominates clusters
-following this order, so the most preferred clusters should be listed first.</p>
+following this order, so the most preferred clusters should be listed first.
+At least one of clusters or clusterSelector must be set.</p>
+</td>
+</tr>
+<tr><td><code>clusterSelector</code><br/>
+<code>map[string]string</code>
+</td>
+<td>
+   <p>clusterSelector selects MultiKueueClusters by their labels, in addition to the ones
+named in clusters. A MultiKueueCluster is selected when its labels contain every
+key/value pair of the selector, like a Pod nodeSelector. An empty selector selects
+no clusters.
+The selected clusters are nominated after the ones named in clusters, in the
+alphabetical order of their names. Workloads already running on a cluster that
+stops matching the selector keep running there.
+At least one of clusters or clusterSelector must be set.</p>
+<p>This field is ignored unless the MultiKueueClusterSelector feature gate is enabled.</p>
 </td>
 </tr>
 <tr><td><code>quotaManagement</code><br/>

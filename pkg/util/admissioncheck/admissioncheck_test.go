@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	"sigs.k8s.io/kueue/pkg/features"
 	utiltesting "sigs.k8s.io/kueue/pkg/util/testing"
 	utiltestingapi "sigs.k8s.io/kueue/pkg/util/testing/v1beta2"
 )
@@ -283,9 +284,45 @@ func TestGetRemoteClusters(t *testing.T) {
 	acTest := "test-admission-check"
 	cases := map[string]struct {
 		multiKueueConfig *kueue.MultiKueueConfig
-		wantResult       []string
-		wantErr          error
+		clusters         []kueue.MultiKueueCluster
+		// clusterSelectorGateDisabled disables the MultiKueueClusterSelector feature gate.
+		clusterSelectorGateDisabled bool
+		wantResult                  []string
+		wantErr                     error
 	}{
+		"selected clusters follow the named ones in alphabetical order": {
+			multiKueueConfig: utiltestingapi.MakeMultiKueueConfig(acTest).
+				Clusters("onprem").
+				ClusterSelector(map[string]string{"accelerator": "gpu"}).
+				Obj(),
+			clusters: []kueue.MultiKueueCluster{
+				*utiltestingapi.MakeMultiKueueCluster("gcp").Label("accelerator", "gpu").Obj(),
+				*utiltestingapi.MakeMultiKueueCluster("aws").Label("accelerator", "gpu").Label("region", "us").Obj(),
+				*utiltestingapi.MakeMultiKueueCluster("azure").Label("accelerator", "tpu").Obj(),
+				*utiltestingapi.MakeMultiKueueCluster("onprem").Label("accelerator", "gpu").Obj(),
+			},
+			wantResult: []string{"onprem", "aws", "gcp"},
+		},
+		"no cluster matches the selector": {
+			multiKueueConfig: utiltestingapi.MakeMultiKueueConfig(acTest).
+				ClusterSelector(map[string]string{"accelerator": "gpu"}).
+				Obj(),
+			clusters: []kueue.MultiKueueCluster{
+				*utiltestingapi.MakeMultiKueueCluster("azure").Label("accelerator", "tpu").Obj(),
+			},
+			wantErr: ErrNoActiveClusters,
+		},
+		"the selector is ignored when the feature gate is disabled": {
+			clusterSelectorGateDisabled: true,
+			multiKueueConfig: utiltestingapi.MakeMultiKueueConfig(acTest).
+				Clusters("onprem").
+				ClusterSelector(map[string]string{"accelerator": "gpu"}).
+				Obj(),
+			clusters: []kueue.MultiKueueCluster{
+				*utiltestingapi.MakeMultiKueueCluster("gcp").Label("accelerator", "gpu").Obj(),
+			},
+			wantResult: []string{"onprem"},
+		},
 		"no clusters": {
 			multiKueueConfig: &kueue.MultiKueueConfig{
 				Name: acTest,
@@ -340,8 +377,10 @@ func TestGetRemoteClusters(t *testing.T) {
 			if tc.multiKueueConfig != nil {
 				builder = builder.WithObjects(tc.multiKueueConfig)
 			}
+			builder = builder.WithLists(&kueue.MultiKueueClusterList{Items: tc.clusters})
 			client := builder.Build()
 
+			features.SetFeatureGateDuringTest(t, features.MultiKueueClusterSelector, !tc.clusterSelectorGateDisabled)
 			helper, err := NewMultiKueueStoreHelper(client)
 			if err != nil {
 				t.Fatalf("failed to create MultiKueueStoreHelper: %v", err)
@@ -358,6 +397,48 @@ func TestGetRemoteClusters(t *testing.T) {
 
 			if diff := cmp.Diff(tc.wantResult, gotResult); diff != "" {
 				t.Errorf("unexpected result (-want/+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestMultiKueueConfigSelectsCluster(t *testing.T) {
+	cases := map[string]struct {
+		config *kueue.MultiKueueConfig
+		// clusterSelectorGateDisabled disables the MultiKueueClusterSelector feature gate.
+		clusterSelectorGateDisabled bool
+		cluster                     *kueue.MultiKueueCluster
+		want                        bool
+	}{
+		"named": {
+			config:  utiltestingapi.MakeMultiKueueConfig("config").Clusters("worker1").Obj(),
+			cluster: utiltestingapi.MakeMultiKueueCluster("worker1").Obj(),
+			want:    true,
+		},
+		"neither named nor selected": {
+			config:  utiltestingapi.MakeMultiKueueConfig("config").Clusters("worker1").ClusterSelector(map[string]string{"a": "b"}).Obj(),
+			cluster: utiltestingapi.MakeMultiKueueCluster("worker2").Label("a", "c").Obj(),
+		},
+		"selected": {
+			config:  utiltestingapi.MakeMultiKueueConfig("config").ClusterSelector(map[string]string{"a": "b"}).Obj(),
+			cluster: utiltestingapi.MakeMultiKueueCluster("worker2").Label("a", "b").Label("c", "d").Obj(),
+			want:    true,
+		},
+		"selected by a subset of the selector": {
+			config:  utiltestingapi.MakeMultiKueueConfig("config").ClusterSelector(map[string]string{"a": "b", "c": "d"}).Obj(),
+			cluster: utiltestingapi.MakeMultiKueueCluster("worker2").Label("a", "b").Obj(),
+		},
+		"selected when the feature gate is disabled": {
+			clusterSelectorGateDisabled: true,
+			config:                      utiltestingapi.MakeMultiKueueConfig("config").ClusterSelector(map[string]string{"a": "b"}).Obj(),
+			cluster:                     utiltestingapi.MakeMultiKueueCluster("worker2").Label("a", "b").Obj(),
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			features.SetFeatureGateDuringTest(t, features.MultiKueueClusterSelector, !tc.clusterSelectorGateDisabled)
+			if got := MultiKueueConfigSelectsCluster(tc.config, tc.cluster); got != tc.want {
+				t.Errorf("MultiKueueConfigSelectsCluster() = %t, want %t", got, tc.want)
 			}
 		})
 	}

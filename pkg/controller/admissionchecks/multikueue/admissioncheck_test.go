@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	"sigs.k8s.io/kueue/pkg/features"
 	"sigs.k8s.io/kueue/pkg/util/admissioncheck"
 	utiltesting "sigs.k8s.io/kueue/pkg/util/testing"
 	utiltestingapi "sigs.k8s.io/kueue/pkg/util/testing/v1beta2"
@@ -48,6 +49,8 @@ func TestReconcile(t *testing.T) {
 		configs      []kueue.MultiKueueConfig
 		// statusUpdateErr is returned by every AdmissionCheck status update.
 		statusUpdateErr error
+		// clusterSelectorGateDisabled disables the MultiKueueClusterSelector feature gate.
+		clusterSelectorGateDisabled bool
 
 		wantChecks []kueue.AdmissionCheck
 		wantError  error
@@ -247,6 +250,118 @@ func TestReconcile(t *testing.T) {
 					Obj(),
 			},
 		},
+		"clusters selected by labels are checked after the named ones": {
+			reconcileFor: "ac1",
+			checks: []kueue.AdmissionCheck{
+				*utiltestingapi.MakeAdmissionCheck("ac1").
+					ControllerName(kueue.MultiKueueControllerName).
+					Parameters(kueue.SchemeGroupVersion.Group, "MultiKueueConfig", "config1").
+					Generation(1).
+					Obj(),
+			},
+			configs: []kueue.MultiKueueConfig{
+				*utiltestingapi.MakeMultiKueueConfig("config1").
+					Clusters("worker3").
+					ClusterSelector(map[string]string{"accelerator": "gpu"}).
+					Obj(),
+			},
+			clusters: []kueue.MultiKueueCluster{
+				*utiltestingapi.MakeMultiKueueCluster("worker1").
+					Label("accelerator", "gpu").
+					Active(metav1.ConditionFalse, "ByTest", "by test", 1).
+					Obj(),
+				*utiltestingapi.MakeMultiKueueCluster("worker2").
+					Label("accelerator", "gpu").
+					Active(metav1.ConditionTrue, "ByTest", "by test", 1).
+					Obj(),
+				*utiltestingapi.MakeMultiKueueCluster("worker4").
+					Label("accelerator", "tpu").
+					Active(metav1.ConditionFalse, "ByTest", "by test", 1).
+					Obj(),
+			},
+			wantChecks: []kueue.AdmissionCheck{
+				*utiltestingapi.MakeAdmissionCheck("ac1").
+					ControllerName(kueue.MultiKueueControllerName).
+					Parameters(kueue.SchemeGroupVersion.Group, "MultiKueueConfig", "config1").
+					Condition(metav1.Condition{
+						Type:               kueue.AdmissionCheckActive,
+						Status:             metav1.ConditionTrue,
+						Reason:             "SomeActiveClusters",
+						Message:            "Missing clusters: [worker3], Inactive clusters: [worker1]",
+						ObservedGeneration: 1,
+					}).
+					Obj(),
+			},
+		},
+		"no cluster matches the selector": {
+			reconcileFor: "ac1",
+			checks: []kueue.AdmissionCheck{
+				*utiltestingapi.MakeAdmissionCheck("ac1").
+					ControllerName(kueue.MultiKueueControllerName).
+					Parameters(kueue.SchemeGroupVersion.Group, "MultiKueueConfig", "config1").
+					Generation(1).
+					Obj(),
+			},
+			configs: []kueue.MultiKueueConfig{
+				*utiltestingapi.MakeMultiKueueConfig("config1").
+					ClusterSelector(map[string]string{"accelerator": "gpu"}).
+					Obj(),
+			},
+			clusters: []kueue.MultiKueueCluster{
+				*utiltestingapi.MakeMultiKueueCluster("worker1").
+					Label("accelerator", "tpu").
+					Active(metav1.ConditionTrue, "ByTest", "by test", 1).
+					Obj(),
+			},
+			wantChecks: []kueue.AdmissionCheck{
+				*utiltestingapi.MakeAdmissionCheck("ac1").
+					ControllerName(kueue.MultiKueueControllerName).
+					Parameters(kueue.SchemeGroupVersion.Group, "MultiKueueConfig", "config1").
+					Condition(metav1.Condition{
+						Type:               kueue.AdmissionCheckActive,
+						Status:             metav1.ConditionFalse,
+						Reason:             "NoUsableClusters",
+						Message:            "The MultiKueueConfig selects no MultiKueueCluster",
+						ObservedGeneration: 1,
+					}).
+					Obj(),
+			},
+		},
+		"the selector is ignored when the feature gate is disabled": {
+			reconcileFor:                "ac1",
+			clusterSelectorGateDisabled: true,
+			checks: []kueue.AdmissionCheck{
+				*utiltestingapi.MakeAdmissionCheck("ac1").
+					ControllerName(kueue.MultiKueueControllerName).
+					Parameters(kueue.SchemeGroupVersion.Group, "MultiKueueConfig", "config1").
+					Generation(1).
+					Obj(),
+			},
+			configs: []kueue.MultiKueueConfig{
+				*utiltestingapi.MakeMultiKueueConfig("config1").
+					ClusterSelector(map[string]string{"accelerator": "gpu"}).
+					Obj(),
+			},
+			clusters: []kueue.MultiKueueCluster{
+				*utiltestingapi.MakeMultiKueueCluster("worker1").
+					Label("accelerator", "gpu").
+					Active(metav1.ConditionTrue, "ByTest", "by test", 1).
+					Obj(),
+			},
+			wantChecks: []kueue.AdmissionCheck{
+				*utiltestingapi.MakeAdmissionCheck("ac1").
+					ControllerName(kueue.MultiKueueControllerName).
+					Parameters(kueue.SchemeGroupVersion.Group, "MultiKueueConfig", "config1").
+					Condition(metav1.Condition{
+						Type:               kueue.AdmissionCheckActive,
+						Status:             metav1.ConditionFalse,
+						Reason:             "NoUsableClusters",
+						Message:            "The MultiKueueConfig selects no MultiKueueCluster",
+						ObservedGeneration: 1,
+					}).
+					Obj(),
+			},
+		},
 		"updates observed generation after changing to an equally active config": {
 			reconcileFor: "ac1",
 			checks: []kueue.AdmissionCheck{
@@ -325,6 +440,7 @@ func TestReconcile(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			features.SetFeatureGateDuringTest(t, features.MultiKueueClusterSelector, !tc.clusterSelectorGateDisabled)
 			ctx, _ := utiltesting.ContextWithLog(t)
 			builder := getClientBuilder(ctx)
 			if tc.statusUpdateErr != nil {
